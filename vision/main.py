@@ -47,6 +47,22 @@ def main():
                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
 
         cv2.imshow("Wirtualne Okno - Head Tracking", frame)
+        # W pętli while w main.py:
+        cv2.putText(frame, "[C] Kalibracja 60cm | [F] Filtr/RAW | [R] Reset twarzy | [Q] Wyjscie",
+                    (20, frame.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+
+        cv2.imshow("Wirtualne Okno - Head Tracking", frame)
+
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord('q'):
+            break
+        elif key == ord('f'):
+            tracker.toggle_viz_mode()
+        elif key == ord('c'):
+            tracker.calibrate(target_distance=0.60)
+        elif key == ord('r'):
+            tracker.locked_anchor_2d = None
+            tracker.filter_3d.reset()
 
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break

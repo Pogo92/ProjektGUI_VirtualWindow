@@ -1,75 +1,73 @@
-import cv2
 import time
+import cv2
 from src.tracker import HeadTracker
+from src.sender import UDPSender
 
 
 def main():
     cap = cv2.VideoCapture(0)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-
     if not cap.isOpened():
         print("Błąd: Nie można otworzyć kamery.")
         return
 
-    tracker = HeadTracker()
-    prev_time = 0
+    tracker = HeadTracker(focal_scale=0.65)
+    sender = UDPSender(host="127.0.0.1", port=5052)
 
-    print("System śledzenia uruchomiony. Wciśnij 'q', aby wyjść.")
+    prev_time = time.time()
 
-    while True:
-        ret, frame = cap.read()
-        if not ret:
-            break
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                print("Błąd: Nie udało się pobrać klatki z kamery.")
+                break
 
-        # Odbicie lustrzane
-        frame = cv2.flip(frame, 1)
+            # Odbicie lustrzane obrazu
+            frame = cv2.flip(frame, 1)
 
-        # Przetwarzanie klatki przez MediaPipe
-        coords, frame = tracker.process_frame(frame)
+            # Detekcja pozycji 3D
+            coords, frame = tracker.process_frame(frame)
 
-        # Obliczanie FPS
-        curr_time = time.time()
-        fps = 1.0 / (curr_time - prev_time) if prev_time != 0 else 0
-        prev_time = curr_time
+            # Wysłanie danych po UDP do Unity
+            sender.send(coords)
 
-        # Nakładanie informacji tekstowych
-        cv2.putText(frame, f"FPS: {int(fps)}", (20, 40),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+            # Obliczanie FPS
+            curr_time = time.time()
+            fps = 1.0 / (curr_time - prev_time) if (curr_time - prev_time) > 0 else 0.0
+            prev_time = curr_time
 
-        if coords:
-            x, y, z = coords
-            coord_text = f"X: {x:+.2f} | Y: {y:+.2f} | Z: {z:.2f} m"
-            cv2.putText(frame, coord_text, (20, 80),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
-        else:
-            cv2.putText(frame, "BRAK DETEKCJI", (20, 80),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+            # Wyświetlanie statusu na ekranie
+            cv2.putText(frame, f"FPS: {int(fps)} | UDP: 127.0.0.1:5052", (20, 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
 
-        cv2.imshow("Wirtualne Okno - Head Tracking", frame)
-        # W pętli while w main.py:
-        cv2.putText(frame, "[C] Kalibracja 60cm | [F] Filtr/RAW | [R] Reset twarzy | [Q] Wyjscie",
-                    (20, frame.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+            if coords is not None:
+                x, y, z = coords
+                cv2.putText(frame, f"X: {x:+.2f} m | Y: {y:+.2f} m | Z: {z:.2f} m",
+                            (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
+            else:
+                cv2.putText(frame, "BRAK DETEKCJI (wysylam pozycje domyslna)",
+                            (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
 
-        cv2.imshow("Wirtualne Okno - Head Tracking", frame)
+            cv2.putText(frame, "[C] Kalibracja 60cm | [F] Filtr/RAW | [R] Reset twarzy | [Q] Wyjscie",
+                        (20, frame.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
-        key = cv2.waitKey(1) & 0xFF
-        if key == ord('q'):
-            break
-        elif key == ord('f'):
-            tracker.toggle_viz_mode()
-        elif key == ord('c'):
-            tracker.calibrate(target_distance=0.60)
-        elif key == ord('r'):
-            tracker.locked_anchor_2d = None
-            tracker.filter_3d.reset()
+            cv2.imshow("Wirtualne Okno - Head Tracking", frame)
 
-        if cv2.waitKey(1) & 0xFF == ord('q'):
-            break
-
-    tracker.close()
-    cap.release()
-    cv2.destroyAllWindows()
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord('q'):
+                break
+            elif key == ord('f'):
+                tracker.toggle_viz_mode()
+            elif key == ord('c'):
+                tracker.calibrate(target_distance=0.60)
+            elif key == ord('r'):
+                tracker.locked_anchor_2d = None
+                tracker.filter_3d.reset()
+    finally:
+        sender.close()
+        tracker.close()
+        cap.release()
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

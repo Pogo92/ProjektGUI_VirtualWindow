@@ -32,14 +32,20 @@ public class OffAxisCamera : MonoBehaviour
     public HeadTrackingReceiver receiver;
     [Tooltip("Przesunięcie dodawane do pozycji z trackera (0, gdy w Pythonie wykonano kalibrację [C]).")]
     public Vector3 trackerOffset = Vector3.zero;
+    [Tooltip("Opóźnienie odtwarzania (s). Pozycja jest interpolowana liniowo między dwiema ostatnimi próbkami z trackera, " +
+             "co usuwa skoki przy nierównym FPS kamerki. Ok. 1-1,5 odstępu między próbkami (np. 0.04 przy 25-40 FPS).")]
+    [Range(0f, 0.15f)] public float interpolationDelay = 0.04f;
+    [Tooltip("Gdy nowe próbki przestają przychodzić (np. tracker na chwilę zgubił twarz przy szybkim ruchu), " +
+             "pozycja jest przewidywana z ostatniej prędkości głowy, najwyżej przez tyle sekund. 0 = wyłączone.")]
+    [Range(0f, 0.2f)] public float maxExtrapolation = 0.08f;
     [Tooltip("Czas wygładzania ruchu w bok i w pionie (s).")]
-    [Range(0f, 0.5f)] public float smoothTimeXY = 0.05f;
+    [Range(0f, 0.5f)] public float smoothTimeXY = 0.03f;
     [Tooltip("Czas wygładzania odległości od ekranu (s).")]
     [Range(0f, 1f)] public float smoothTimeZ = 0.25f;
     [Tooltip("Martwa strefa dla odległości (m).")]
     [Range(0f, 0.05f)] public float deadzoneZ = 0.015f;
     [Tooltip("Martwa strefa dla ruchu w bok i w pionie (m).")]
-    [Range(0f, 0.02f)] public float deadzoneXY = 0.002f;
+    [Range(0f, 0.02f)] public float deadzoneXY = 0f;
 
     [Header("Symulacja myszką (gdy tracker nie widzi twarzy)")]
     public bool useMouseSimulation = false;
@@ -64,6 +70,11 @@ public class OffAxisCamera : MonoBehaviour
     Vector3 trackedTarget;
     Vector3 velocity;
     bool hasTarget;
+
+    // Bufor ostatnich próbek z trackera: (czas nadejścia, pozycja)
+    readonly System.Collections.Generic.List<(float t, Vector3 p)> samples =
+        new System.Collections.Generic.List<(float t, Vector3 p)>();
+    Vector3 lastRaw;
 
     void Awake()
     {
@@ -145,7 +156,19 @@ public class OffAxisCamera : MonoBehaviour
         // 1) Tracker widzi twarz -> pozycja z UDP
         if (receiver != null && receiver.isTracked)
         {
-            Vector3 raw = receiver.eyePosition + trackerOffset;
+            float now = Time.unscaledTime;
+            Vector3 incoming = receiver.eyePosition + trackerOffset;
+
+            // Nowa próbka z UDP (wartość się zmieniła) -> zapis do bufora z czasem nadejścia
+            if (samples.Count == 0 || incoming != lastRaw)
+            {
+                samples.Add((now, incoming));
+                lastRaw = incoming;
+                while (samples.Count > 2 && samples[1].t < now - 0.5f) samples.RemoveAt(0);
+            }
+
+            // Odtwarzanie z opóźnieniem: interpolacja liniowa między próbkami w chwili (now - delay)
+            Vector3 raw = SampleAt(now - interpolationDelay);
 
             if (!hasTarget) { trackedTarget = raw; hasTarget = true; }
             trackedTarget.x = ApplyDeadzone(trackedTarget.x, raw.x, deadzoneXY);
@@ -161,6 +184,7 @@ public class OffAxisCamera : MonoBehaviour
 
         hasTarget = false;
         velocity = Vector3.zero;
+        samples.Clear();
 
         // 2) Symulacja myszką (opcjonalna, do testów)
         if (useMouseSimulation && Mouse.current != null)
@@ -171,6 +195,35 @@ public class OffAxisCamera : MonoBehaviour
 
         // 3) Nikt nie steruje -> płynny powrót do pozycji domyślnej
         headPosition = Vector3.Lerp(headPosition, defaultHead, Time.deltaTime * returnSpeed);
+    }
+
+    // Pozycja z bufora w chwili t: interpolacja liniowa między próbkami,
+    // a za ostatnią próbką krótka ekstrapolacja z ostatniej prędkości (ograniczona maxExtrapolation).
+    Vector3 SampleAt(float t)
+    {
+        int n = samples.Count;
+        if (n == 1) return samples[0].p;
+        if (t >= samples[n - 1].t)
+        {
+            var last = samples[n - 1];
+            var prev = samples[n - 2];
+            float span = last.t - prev.t;
+            if (maxExtrapolation <= 0f || span < 1e-4f || span > 0.25f) return last.p;
+            Vector3 v = (last.p - prev.p) / span;
+            return last.p + v * Mathf.Min(t - last.t, maxExtrapolation);
+        }
+        if (t <= samples[0].t) return samples[0].p;
+        for (int i = n - 2; i >= 0; i--)
+        {
+            if (samples[i].t <= t)
+            {
+                var a = samples[i];
+                var b = samples[i + 1];
+                float k = (t - a.t) / Mathf.Max(b.t - a.t, 1e-4f);
+                return Vector3.Lerp(a.p, b.p, k);
+            }
+        }
+        return samples[0].p;
     }
 
     static float ApplyDeadzone(float current, float raw, float zone)
